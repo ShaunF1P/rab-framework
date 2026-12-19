@@ -1,0 +1,16 @@
+# Hardened secret, dependency & build exclusions (pc-continuity-2026-12-18)
+.env
+.env.*
+!.env.example
+!.env.local.example
+node_modules/
+.next/
+dist/
+build/
+.vercel/
+.netlify/
+*.pem
+*.key
+*.log
+.DS_Store
+Thumbs.db

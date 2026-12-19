@@ -292,7 +292,7 @@ const PROFILES = {
 const SUPABASE_URL = 'https://epxjcrlqgqvgglpohujv.supabase.co';
 const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImVweGpjcmxxZ3F2Z2dscG9odWp2Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NDQ4MTUwMzAsImV4cCI6MjA2MDM5MTAzMH0.ND4Y8a_jHO4BPXPF7D25RSm7jgYhCPiJQEMDi-rkq0k';
 const sb = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
-const RELAY_URL = 'https://rab-relay-242550975427.us-east1.run.app';
+const RELAY_URL = 'https://rab-relay-454433309736.us-east1.run.app';
 
 // ── State ────────────────────────────────────────────────────────
 let selectedDomain = null;
@@ -3243,11 +3243,13 @@ async function captureEmail() {
     const email = document.getElementById('leap-email').value.trim();
     if (!email || !email.includes('@')) return;
 
-    // Get the current score from the results view
+    // Get the current score and verdict from the results view
     const scoreEl = document.querySelector('.result-score');
     const verdictEl = document.querySelector('.result-verdict');
+    const descEl = document.querySelector('.result-desc');
     const currentScore = scoreEl ? parseInt(scoreEl.textContent) : 0;
     const currentVerdict = verdictEl ? verdictEl.textContent : '';
+    const currentDesc = descEl ? descEl.textContent.trim() : '';
 
     try {
         document.getElementById('email-capture').innerHTML = `
@@ -3255,38 +3257,75 @@ async function captureEmail() {
             <p style="color:var(--teal);">Please wait while we prepare your customized PDF.</p>
         `;
 
-        // 0. Generate PDF
-        const content = document.getElementById('results-container');
-        // Hide interactive elements from PDF
-        const elementsToHide = content.querySelectorAll('.email-capture, .share-row, .btn-secondary, .btn-small');
-        elementsToHide.forEach(el => el.style.display = 'none');
+        // 0. Extract results data from DOM
+        let aiInsights = '';
+        let aiBriefingEl = null;
+        document.querySelectorAll('#results-container .result-card').forEach(card => {
+            if (card.textContent.includes('AI Decision Analyst')) {
+                aiBriefingEl = card;
+                const textDiv = card.querySelector('div[style*="font-style:italic"]') || card;
+                aiInsights = textDiv.textContent.trim();
+            }
+        });
 
-        const canvas = await html2canvas(content, { backgroundColor: '#050a14', scale: 2, useCORS: true });
-        elementsToHide.forEach(el => el.style.display = '');
+        // Get the chart canvas base64 image if present
+        let chartImage = null;
+        const chartCanvas = document.querySelector('#results-container canvas');
+        if (chartCanvas) {
+            try {
+                chartImage = chartCanvas.toDataURL('image/jpeg', 0.85);
+            } catch (err) {
+                console.warn('[PDF] Could not convert canvas to image:', err);
+            }
+        }
 
-        const { jsPDF } = window.jspdf;
-        const pdf = new jsPDF('p', 'mm', 'a4');
-        const imgWidth = 210;
-        const imgHeight = (canvas.height * imgWidth) / canvas.width;
-        pdf.addImage(canvas.toDataURL('image/jpeg', 0.95), 'JPEG', 0, 0, imgWidth, imgHeight);
-        
-        const pdfBlob = pdf.output('blob');
-        const fileName = `leap-report-${Date.now()}.pdf`;
-
-        // Upload to Supabase Storage
-        const { data: uploadData, error: uploadErr } = await sb.storage
-            .from('leap_reports')
-            .upload(fileName, pdfBlob, {
-                contentType: 'application/pdf',
-                cacheControl: '3600',
-                upsert: false
+        // Gather all other detailed cards
+        const cards = [];
+        document.querySelectorAll('#results-container .result-card').forEach(card => {
+            // Skip the AI briefing card and the email capture card itself
+            if (card === aiBriefingEl || card.classList.contains('email-capture') || card.id === 'email-capture') {
+                return;
+            }
+            
+            const title = card.querySelector('h3, h4')?.textContent || '';
+            const paragraphs = [];
+            card.querySelectorAll('p').forEach(p => {
+                paragraphs.push(p.textContent.trim());
+            });
+            const items = [];
+            card.querySelectorAll('li').forEach(li => {
+                items.push(li.textContent.trim());
             });
 
-        if (uploadErr) throw uploadErr;
+            if (title || paragraphs.length > 0 || items.length > 0) {
+                cards.push({ title, paragraphs, items });
+            }
+        });
 
-        // Get public URL
-        const { data: publicUrlData } = sb.storage.from('leap_reports').getPublicUrl(fileName);
-        const pdfUrl = publicUrlData.publicUrl;
+        // Generate PDF on the backend
+        console.log('[LEAP] Triggering backend PDF generation...');
+        const pdfResp = await fetch(`${RELAY_URL}/api/pdf`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                decision: selectedDecision,
+                framework: selectedFramework,
+                score: currentScore,
+                verdict: currentVerdict,
+                recommendation: currentDesc,
+                aiInsights: aiInsights,
+                chartImage: chartImage,
+                cards: cards
+            })
+        });
+
+        if (!pdfResp.ok) {
+            const errData = await pdfResp.json();
+            throw new Error(errData.error || 'Failed to generate PDF on server');
+        }
+
+        const { pdfUrl } = await pdfResp.json();
+        console.log('[LEAP] PDF URL received:', pdfUrl);
 
         // 1. Save to Supabase
         await sb.from('leap_leads').insert({
